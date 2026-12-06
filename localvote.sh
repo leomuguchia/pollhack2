@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ================== CONFIG ==================
 CYCLES="${CYCLES:-1000}"
-COUNTY="${COUNTY:-001}"
+COUNTY="${COUNTY:-023}"
 OUTDIR="${OUTDIR:-votes_direct}"
 # ============================================
 
@@ -85,8 +85,7 @@ STEP_NAMES=(visit challenge solver verify cred nominee vote)
 
 step_update() {
   local cycle="$1" step="$2" state="$3" http="$4" ms="$5"
-  local name_color label
-  local short
+  local label short
   case "$step" in
     visit)     short="visit" ;;
     challenge) short="chal" ;;
@@ -123,13 +122,12 @@ run_one() {
     -H "Referer: https://psara.awardpath.io/"
     -H "User-Agent: $UA"
   )
-  local curl_opts=(--max-time "$CURL_MAX_TIME" --connect-timeout "$CURL_CONNECT_TIMEOUT" -b "$cookie_jar" -c "$cookie_jar")
+  local curl_opts=(--noproxy '*' --max-time "$CURL_MAX_TIME" --connect-timeout "$CURL_CONNECT_TIMEOUT" -b "$cookie_jar" -c "$cookie_jar")
 
   local c_start; c_start=$(now_ms)
   local t_visit=0 t_chal=0 t_solve=0 t_verify=0 t_cred=0 t_nv=0 t_vote=0
   local device_id
 
-  # reset line
   printf "\033[2K  ${CYN}c%-2s${RST} ${DIM}start${RST}" "$cycle" >&2
 
   # visit
@@ -147,6 +145,7 @@ run_one() {
     step_update "$cycle" visit fail "$visit_status" "$t_visit"
     printf "%d\t%s\t-\tvisit_fail\t%d\t%d\t0\t0\t0\t0\t0\t0\n" \
       "$cycle" "$visit_status" "$(( ( $(now_ms) - c_start ) / 1000 ))" "$t_visit" > "$rfile"
+    cat "$rfile" >> "$LOG"
     return 1
   fi
   step_update "$cycle" visit ok "$visit_status" "$t_visit"
@@ -163,6 +162,7 @@ run_one() {
     step_update "$cycle" challenge fail "$get_status" "$t_chal"
     printf "%d\t%s\t-\tchallenge_fail\t%d\t%d\t%d\t0\t0\t0\t0\t0\n" \
       "$cycle" "$get_status" "$(( ( $(now_ms) - c_start ) / 1000 ))" "$t_visit" "$t_chal" > "$rfile"
+    cat "$rfile" >> "$LOG"
     return 1
   fi
   step_update "$cycle" challenge ok "$get_status" "$t_chal"
@@ -176,6 +176,7 @@ run_one() {
     step_update "$cycle" solver fail "000" "$t_solve"
     printf "%d\t000\t-\tsolver_fail\t%d\t%d\t%d\t%d\t0\t0\t0\t0\n" \
       "$cycle" "$(( ( $(now_ms) - c_start ) / 1000 ))" "$t_visit" "$t_chal" "$t_solve" > "$rfile"
+    cat "$rfile" >> "$LOG"
     return 1
   }
   t_solve=$(el_ms "$t0")
@@ -196,6 +197,7 @@ run_one() {
     step_update "$cycle" verify fail "$verify_status" "$t_verify"
     printf "%d\t%s\t-\tverify_fail\t%d\t%d\t%d\t%d\t%d\t0\t0\t0\n" \
       "$cycle" "$verify_status" "$(( ( $(now_ms) - c_start ) / 1000 ))" "$t_visit" "$t_chal" "$t_solve" "$t_verify" > "$rfile"
+    cat "$rfile" >> "$LOG"
     return 1
   fi
   step_update "$cycle" verify ok "$verify_status" "$t_verify"
@@ -215,6 +217,7 @@ run_one() {
     step_update "$cycle" cred fail "$cred_status" "$t_cred"
     printf "%d\t%s\t-\tcredential_fail\t%d\t%d\t%d\t%d\t%d\t%d\t0\t0\n" \
       "$cycle" "$cred_status" "$(( ( $(now_ms) - c_start ) / 1000 ))" "$t_visit" "$t_chal" "$t_solve" "$t_verify" "$t_cred" > "$rfile"
+    cat "$rfile" >> "$LOG"
     return 1
   fi
   step_update "$cycle" cred ok "$cred_status" "$t_cred"
@@ -233,20 +236,22 @@ run_one() {
     step_update "$cycle" nominee fail "$nv_status" "$t_nv"
     printf "%d\t%s\t-\tnv_fail\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t0\n" \
       "$cycle" "$nv_status" "$(( ( $(now_ms) - c_start ) / 1000 ))" "$t_visit" "$t_chal" "$t_solve" "$t_verify" "$t_cred" "$t_nv" > "$rfile"
+    cat "$rfile" >> "$LOG"
     return 1
   fi
   step_update "$cycle" nominee ok "$nv_status" "$t_nv"
 
-  # vote
+  # vote (direct connection from this PC)
   step_update "$cycle" vote run 0 0
   t0=$(now_ms)
   local idem vote_body vote_status vote_id
+  local -a vote_headers=("${common_headers[@]}" -H "Content-Type: application/json")
   idem=$(uuidgen)
   vote_body=$(jq -nc --arg r "$RECIPIENT" --arg d "$cred" --arg c "$COUNTY" \
     '{recipientId:$r, deviceId:$d, countyCode:$c}')
   vote_status=$(curl -sS "${curl_opts[@]}" -o "$wdir/vote.json" -w '%{http_code}' \
     -X POST "$BASE/vote" \
-    "${common_headers[@]}" -H "Content-Type: application/json" \
+    "${vote_headers[@]}" \
     -H "Idempotency-Key: $idem" \
     -d "$vote_body" 2>/dev/null || true)
   [ -z "$vote_status" ] && vote_status="000"
@@ -261,14 +266,16 @@ run_one() {
     printf "%d\t201\t%s\tok\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n" \
       "$cycle" "$vote_id" "$((total/1000))" \
       "$t_visit" "$t_chal" "$t_solve" "$t_verify" "$t_cred" "$t_nv" "$t_vote" > "$rfile"
+    cat "$rfile" >> "$LOG"
     return 0
   else
     step_update "$cycle" vote fail "$vote_status" "$t_vote"
     printf "  ${RED}${BLD}✗${RST}  ${DIM}%ss${RST}  vote=${vote_status}\n" \
-      "$((total/1000))" 
+      "$((total/1000))"
     printf "%d\t%s\t-\tvote_fail\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n" \
       "$cycle" "$vote_status" "$((total/1000))" \
       "$t_visit" "$t_chal" "$t_solve" "$t_verify" "$t_cred" "$t_nv" "$t_vote" > "$rfile"
+    cat "$rfile" >> "$LOG"
     return 1
   fi
 }
@@ -284,7 +291,6 @@ start_all=$(date +%s)
 ok=0
 
 for c in $(seq 1 "$CYCLES"); do
-  # print header line for the cycle
   printf "${MAG}${BLD}═══ cycle %s/%s ═══${RST}\n" "$c" "$CYCLES"
   t0=$(date +%s)
   if run_one "$c"; then

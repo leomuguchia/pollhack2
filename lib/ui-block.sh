@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 # lib/ui-block.sh — clean in-place block renderer without line wrap or duplicate frames.
+# 6-chip state: challenge solve cred nominee verify vote
 
 LAST_BLOCK_SIG=""
 DRAWN_FIRST=0
 DRAWN_LINES=0
 
+# Ordered list of steps for rendering. Keep in sync with swork.sh emit_progress.
+UI_STEPS=(challenge solve cred nominee verify vote)
+
 row_render() {
   local wid="$1" county="$2" state="$3" elapsed="$4" tag="${5:-}"
   local chips="" step st
-  for step in visit verify cred nominee vote; do
+  for step in "${UI_STEPS[@]}"; do
     st="pending"
     case "$state" in
-      *"${step}:done"*) st="done" ;;
-      *"${step}:run"*)  st="run"  ;;
-      *"${step}:fail"*) st="fail" ;;
+      *"${step}:done"*)        st="done" ;;
+      *"${step}:run"*)         st="run"  ;;
+      *"${step}:ratelimited"*) st="rl"   ;;
+      *"${step}:fail"*)        st="fail" ;;
     esac
     chips+="$(_chip "$step" "$st") "
   done
@@ -21,6 +26,8 @@ row_render() {
   if [ -n "$tag" ]; then
     if [ "${tag:0:1}" = "✓" ]; then
       tail=" ${GRN}${BLD}${tag}${RST}"
+    elif [ "${tag:0:1}" = "⏳" ]; then
+      tail=" ${YEL}${BLD}${tag}${RST}"
     else
       tail=" ${RED}${BLD}${tag}${RST}"
     fi
@@ -31,11 +38,13 @@ row_render() {
 _chip() {
   local name="$1" state="$2"
   local pad
-  pad=$(printf "%-6s" "$name")
+  # Pad to a uniform width so 6 chips line up regardless of name length.
+  pad=$(printf "%-9s" "$name")
   case "$state" in
     pending) printf "${DIM}%s${RST}" "$pad" ;;
     run)     printf "${YEL}%s…${RST}" "$pad" ;;
     done)    printf "${BG_GRN}${WHT}${BLD} %s ✓ ${RST}" "$pad" ;;
+    rl)      printf "${YEL}${BLD}%s ⏳${RST}" "$pad" ;;
     fail)    printf "${BG_RED}${WHT}${BLD} %s ✗ ${RST}" "$pad" ;;
   esac
 }
