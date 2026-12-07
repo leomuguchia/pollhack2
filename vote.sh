@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# vote.sh — unique sticky IP per worker, no country filter.
-# Reads per-worker ip_trace.log to show exit IP (and detect rotation) in the UI.
+# vote.sh — unique sticky residential IP per worker via Proxy-Cheap SOCKS5.
+# socks5h + --connect-to (in swork.sh) bypasses Cloudflare by tunneling
+# directly to the origin IP. Reads per-worker ip_trace.log to show exit IP
+# and detect rotation in the UI.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/ui.sh"
@@ -21,6 +23,7 @@ PC_USER="${PC_USER:-qBOcP8T9WANsTBB}"
 PC_PASS="${PC_PASS:-ExGf8sdFXwB5jnv}"
 PC_GATEWAY="${PC_GATEWAY:-thehub.proxy-cheap.com:8080}"
 PC_TTL="${PC_TTL:-10}"
+PC_SCHEME="${PC_SCHEME:-socks5h}"
 
 COUNTIES=("006" "009" "019" "021" "046" "015" "017" "025" "027" "029" \
           "031" "033" "035" "037" "039" "041" "043" "045" "047")
@@ -28,7 +31,7 @@ COUNTIES=("006" "009" "019" "021" "046" "015" "017" "025" "027" "029" \
 [ -x "$SWORK" ] || { echo "swork.sh not executable: $SWORK" >&2; exit 1; }
 mkdir -p "$OUTDIR/workers"
 
-echo ">>> gateway=${PC_GATEWAY}  no country filter  ttl=${PC_TTL}min" >&2
+echo ">>> gateway=${PC_GATEWAY}  scheme=${PC_SCHEME}  no country filter  ttl=${PC_TTL}min" >&2
 echo ">>> WORKERS=${WORKERS}  N=${N}  origin=${ORIGIN_IP}  hard_cap=${WORKER_HARD_CAP}s  step_delay=${STEP_DELAY}s" >&2
 
 # ---------- result parsing ----------
@@ -41,20 +44,10 @@ parse_result() {
 }
 
 # ---------- worker IP field (with per-worker cache) ----------
-# Returns a compact string for the UI:
-#   ""                -> nothing yet (renderer shows "-")
-#   "1.2.3.4"         -> page and vote_pre match
-#   "1.2.3.4>5.6.7.8" -> rotation (page != vote_pre)
-#   "unknown"         -> trace failed
-#
-# Cache lifecycle: computed once per worker per cycle. Cache is cleared at
-# the start of every cycle (see "unset IP_CACHE" at the bottom of the outer
-# loop), so cycle-2 workers pick up their fresh ip_trace.log.
 declare -A IP_CACHE=()
 
 worker_ip_field() {
   local w="$1"
-  # Return cached final value if we already had vote_pre (it never changes).
   if [ -n "${IP_CACHE[$w]:-}" ]; then
     printf '%s' "${IP_CACHE[$w]}"
     return
@@ -62,7 +55,7 @@ worker_ip_field() {
 
   local log="$OUTDIR/workers/tmp_${w}/ip_trace.log"
   if [ ! -s "$log" ]; then
-    printf '%s' ""   # nothing yet — renderer shows "-"
+    printf '%s' ""
     return
   fi
 
@@ -77,13 +70,12 @@ worker_ip_field() {
     else
       field="${page_ip}>${vote_pre_ip}"
     fi
-    IP_CACHE[$w]="$field"   # final value — vote_pre is written once
+    IP_CACHE[$w]="$field"
   elif [ -n "$vote_pre_ip" ]; then
     field="$vote_pre_ip"
     IP_CACHE[$w]="$field"
   elif [ -n "$page_ip" ]; then
     field="$page_ip"
-    # don't cache yet — vote_pre may still arrive
   fi
 
   if [ -z "$field" ]; then
@@ -114,8 +106,8 @@ gen_session_id() {
 }
 
 build_proxy_url() {
-  printf "http://%s:%s_session-%s_ttl-%s@%s" \
-    "$PC_USER" "$PC_PASS" "$1" "$PC_TTL" "$PC_GATEWAY"
+  printf "%s://%s:%s_session-%s_ttl-%s@%s" \
+    "$PC_SCHEME" "$PC_USER" "$PC_PASS" "$1" "$PC_TTL" "$PC_GATEWAY"
 }
 
 # ---------- main loop ----------
@@ -124,7 +116,6 @@ for cycle in $(seq 1 "$N"); do
   echo ">>> cycle ${cycle}/${N}: ${WORKERS} workers, unique sticky IP each" >&2
   c_start=$(date +%s%3N)
 
-  # per-cycle state reset
   unset IP_CACHE
   declare -A IP_CACHE=()
 
