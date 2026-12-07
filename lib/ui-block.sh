@@ -1,51 +1,82 @@
 #!/usr/bin/env bash
-# lib/ui-block.sh — clean in-place block renderer without line wrap or duplicate frames.
-# 6-chip state: challenge solve cred nominee verify vote
+# lib/ui-block.sh — clean in-place block renderer.
+# No fixed step list. Renders whatever "step:state" pairs appear in the
+# state string, in the order they were first seen. Keep row widths aligned
+# by padding chips to a fixed column.
+#
+# row_render now accepts a 6th arg: a compact IP display string produced by
+# vote.sh from each worker's ip_trace.log. Formats:
+#   1.2.3.4                     -> stable page/vote IP, rendered green
+#   1.2.3.4>5.6.7.8             -> page IP > vote_pre IP (rotation), red
+#   -                           -> IP not yet observed, dim
+#   unknown                     -> trace failed, yellow
+# The IP column is fixed-width so rows stay aligned when IPs vary in length.
 
 LAST_BLOCK_SIG=""
 DRAWN_FIRST=0
 DRAWN_LINES=0
 
-# Ordered list of steps for rendering. Keep in sync with swork.sh emit_progress.
-UI_STEPS=(challenge solve cred nominee verify vote)
+# Width of one chip's text column (before decorative padding).
+# Wide enough for "challenge" (9 chars) so the longest step name fits.
+CHIP_WIDTH=9
+# Width of the IP column (fits "255.255.255.255>255.255.255.255" visually
+# only when compacted; we render the compact form which fits in ~17).
+IP_WIDTH=17
 
 row_render() {
-  local wid="$1" county="$2" state="$3" elapsed="$4" tag="${5:-}"
-  local chips="" step st
-  for step in "${UI_STEPS[@]}"; do
-    st="pending"
-    case "$state" in
-      *"${step}:done"*)        st="done" ;;
-      *"${step}:run"*)         st="run"  ;;
-      *"${step}:ratelimited"*) st="rl"   ;;
-      *"${step}:fail"*)        st="fail" ;;
-    esac
-    chips+="$(_chip "$step" "$st") "
+  local wid="$1" county="$2" state="$3" elapsed="$4" tag="${5:-}" ip_field="${6:--}"
+  local chips="" pair step st
+
+  # state is "step:state step:state ..." — iterate tokens, one chip each
+  for pair in $state; do
+    step="${pair%:*}"
+    st="${pair#*:}"
+    [ -n "$step" ] && chips+="$(_chip "$step" "$st") "
   done
+
   local tail=""
   if [ -n "$tag" ]; then
-    if [ "${tag:0:1}" = "✓" ]; then
-      tail=" ${GRN}${BLD}${tag}${RST}"
-    elif [ "${tag:0:1}" = "⏳" ]; then
-      tail=" ${YEL}${BLD}${tag}${RST}"
-    else
-      tail=" ${RED}${BLD}${tag}${RST}"
+    if   [ "${tag:0:1}" = "✓" ]; then tail=" ${GRN}${BLD}${tag}${RST}"
+    elif [ "${tag:0:1}" = "⏳" ]; then tail=" ${YEL}${BLD}${tag}${RST}"
+    elif [ "${tag:0:1}" = "↻" ]; then tail=" ${MAG}${BLD}${tag}${RST}"
+    elif [ "${tag:0:1}" = "⏱" ]; then tail=" ${YEL}${BLD}${tag}${RST}"
+    else                              tail=" ${RED}${BLD}${tag}${RST}"
     fi
   fi
-  printf "  w%-2s %s  %s %ss%s" "$wid" "$county" "$chips" "$elapsed" "$tail"
+
+  printf "  w%-2s %s  %s %s %ss%s" \
+    "$wid" "$county" "$chips" "$(_ip_render "$ip_field")" "$elapsed" "$tail"
+}
+
+# Renders the IP column, color-coded:
+#   "-"                 -> pending (dim, right-padded)
+#   "unknown"           -> trace failed (yellow)
+#   "A>B" (contains '>') -> rotation detected (magenta/red)
+#   "A"                 -> stable IP (green)
+# Pads to IP_WIDTH so the elapsed column stays aligned.
+_ip_render() {
+  local field="$1" padded
+  padded=$(printf "%-${IP_WIDTH}s" "$field")
+  case "$field" in
+    -)      printf "${DIM}%s${RST}" "$padded" ;;
+    unknown) printf "${YEL}%s${RST}" "$padded" ;;
+    *">"*)  printf "${MAG}${BLD}%s${RST}" "$padded" ;;
+    "")     printf "${DIM}%s${RST}" "$padded" ;;
+    *)      printf "${GRN}%s${RST}" "$padded" ;;
+  esac
 }
 
 _chip() {
   local name="$1" state="$2"
   local pad
-  # Pad to a uniform width so 6 chips line up regardless of name length.
-  pad=$(printf "%-9s" "$name")
+  pad=$(printf "%-${CHIP_WIDTH}s" "$name")
   case "$state" in
-    pending) printf "${DIM}%s${RST}" "$pad" ;;
-    run)     printf "${YEL}%s…${RST}" "$pad" ;;
-    done)    printf "${BG_GRN}${WHT}${BLD} %s ✓ ${RST}" "$pad" ;;
-    rl)      printf "${YEL}${BLD}%s ⏳${RST}" "$pad" ;;
-    fail)    printf "${BG_RED}${WHT}${BLD} %s ✗ ${RST}" "$pad" ;;
+    pending)       printf "${DIM}%s${RST}" "$pad" ;;
+    run)           printf "${YEL}%s…${RST}" "$pad" ;;
+    done)          printf "${BG_GRN}${WHT}${BLD} %s ✓ ${RST}" "$pad" ;;
+    ratelimited|rl) printf "${YEL}${BLD}%s ⏳${RST}" "$pad" ;;
+    fail)          printf "${BG_RED}${WHT}${BLD} %s ✗ ${RST}" "$pad" ;;
+    *)             printf "${DIM}%s${RST}" "$pad" ;;
   esac
 }
 
@@ -95,7 +126,6 @@ draw_block() {
     sig+=$'\n'"more:$((n - show))"
   fi
 
-  # Skip redraw when nothing visible changed.
   if [ "${DRAWN_FIRST:-0}" -eq 1 ] && [ "$sig" = "$LAST_BLOCK_SIG" ]; then
     return 0
   fi
